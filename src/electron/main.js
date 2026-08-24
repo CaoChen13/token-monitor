@@ -5043,15 +5043,94 @@ async function fetchStats(options = {}) {
   return injectLocalDeviceStatus(composeLocalSyncStats(stats, lastCollectedDevice));
 }
 
+// Range queries are answered by re-running tokscale over every tracked client's
+// logs; --since/--until only filter its output, so a one-day range costs about
+// as much as a whole year (6-20s here). The renderer keeps an in-memory LRU, but
+// that dies with the window, so a cold start pays full price on the first page
+// turn. Persist the same answers here instead.
+//
+// Only ranges that are entirely in the past are stored: anything covering today
+// is still accumulating and must never be served from a snapshot. The tracked
+// client list is part of the key, so enabling a client invalidates every entry
+// rather than silently serving totals that predate it.
+const RANGE_CACHE_LIMIT = 64;
+let rangeCacheEntries = null;
+let rangeCacheWriteTimer = null;
+
+function rangeCachePath() {
+  return path.join(app.getPath('userData'), 'range-usage-cache.json');
+}
+
+function rangeCacheKey(params, clients) {
+  return JSON.stringify({
+    clients,
+    preset: params.preset || '',
+    since: params.since || '',
+    until: params.until || '',
+    year: params.year || '',
+    projects: settings.projectsEnabled !== false
+  });
+}
+
+function rangeCoversToday(params) {
+  const today = new Date();
+  const key = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  if (params.preset && params.preset !== 'year') return true;
+  if (params.preset === 'year') return String(params.year || '') === String(today.getFullYear());
+  if (!params.since && !params.until) return true;
+  return (!params.since || params.since <= key) && (!params.until || params.until >= key);
+}
+
+function loadRangeCache() {
+  if (rangeCacheEntries) return rangeCacheEntries;
+  try {
+    const raw = JSON.parse(fs.readFileSync(rangeCachePath(), 'utf8'));
+    rangeCacheEntries = Array.isArray(raw?.entries) ? raw.entries : [];
+  } catch (_) {
+    rangeCacheEntries = [];
+  }
+  return rangeCacheEntries;
+}
+
+function scheduleRangeCacheWrite() {
+  // Coalesce bursts of page turns into one write, and never let a failed write
+  // take down the query that produced the data.
+  clearTimeout(rangeCacheWriteTimer);
+  rangeCacheWriteTimer = setTimeout(() => {
+    try {
+      fs.writeFileSync(rangeCachePath(), JSON.stringify({ version: 1, entries: rangeCacheEntries || [] }));
+    } catch (error) {
+      console.warn(`[range] failed to persist range cache: ${error.message}`);
+    }
+  }, 2000);
+  rangeCacheWriteTimer.unref?.();
+}
+
+function rememberRangeResult(key, period) {
+  const entries = loadRangeCache().filter((entry) => entry.key !== key);
+  entries.push({ key, period, at: new Date().toISOString() });
+  while (entries.length > RANGE_CACHE_LIMIT) entries.shift();
+  rangeCacheEntries = entries;
+  scheduleRangeCacheWrite();
+}
+
 async function fetchRangeUsage(params = {}) {
+  const clients = clientsCsvForSetting(settings.clients);
+  const cacheable = !rangeCoversToday(params);
+  const key = rangeCacheKey(params, clients);
+  if (cacheable) {
+    const hit = loadRangeCache().find((entry) => entry.key === key);
+    if (hit) return { ok: true, period: hit.period, updatedAt: hit.at, cached: true };
+  }
   try {
     const period = await collectRangeUsageOnce({
-      clients: clientsCsvForSetting(settings.clients),
+      clients,
       commandTimeoutMs: 120 * 1000,
       projectsEnabled: settings.projectsEnabled !== false,
       logger: (message) => console.log(`[range] ${message}`),
       ...params
     });
+    if (cacheable) rememberRangeResult(key, period);
     return { ok: true, period, updatedAt: new Date().toISOString() };
   } catch (error) {
     return { ok: false, error: error.message, period: null, updatedAt: new Date().toISOString() };

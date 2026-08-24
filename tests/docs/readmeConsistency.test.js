@@ -43,71 +43,11 @@ const supportedToolIds = (text, file) => text
   });
 
 const supportedToolOrder = [
-  'Claude Code',
-  'Codex',
-  'OpenCode',
-  'Hermes Agent',
-  'OpenClaw',
-  'Cursor',
-  'Antigravity',
-  'Cline',
-  'Kimi CLI / Kimi Code',
-  'Qwen CLI',
-  'Grok Build',
-  'GitHub Copilot',
-  'Pi / Oh My Pi',
-  'Zed',
-  'Kilo Code',
-  'Command Code',
-  'MiMo Code',
-  'ZCode / GLM',
-  'Kiro',
-  'CodeBuddy',
-  'WorkBuddy',
-  'Proma',
-  'Qoder',
-  'Reasonix',
-  'DeepSeek / DeepSeek Harness',
-  'Cherry Studio',
-  'OpenRouter',
-  'Minimax',
-  'Volcengine',
-  'Ollama',
-  'Third-party APIs'
+  'Claude Code', 'Codex', 'OpenCode', 'Hermes Agent', 'OpenClaw', 'Cursor', 'Antigravity', 'Cline', 'Kimi CLI / Kimi Code', 'Qwen CLI', 'Grok Build', 'GitHub Copilot', 'Pi / Oh My Pi', 'Zed', 'Kilo Code', 'Command Code', 'MiMo Code', 'ZCode / GLM', 'Kiro', 'CodeBuddy', 'WorkBuddy', 'Proma', 'Minimax', 'Qoder', 'Reasonix', 'DeepSeek / DeepSeek Harness', 'Cherry Studio', 'OpenRouter', 'Volcengine', 'Ollama', 'Third-party APIs'
 ];
 
 const supportedToolIdOrder = [
-  'claude',
-  'codex',
-  'opencode',
-  'hermes-agent',
-  'openclaw',
-  'cursor',
-  'antigravity',
-  'cline',
-  'kimi',
-  'qwen',
-  'xai',
-  'copilot',
-  'pi',
-  'zed',
-  'kilocode',
-  'commandcode',
-  'mimo-code',
-  'zcode',
-  'kiro',
-  'codebuddy',
-  'workbuddy',
-  'proma',
-  'qoder',
-  'reasonix',
-  'deepseek',
-  'cherrystudio',
-  'openrouter',
-  'minimax',
-  'volcengine',
-  'ollama',
-  'newapi'
+  'claude', 'codex', 'opencode', 'hermes-agent', 'openclaw', 'cursor', 'antigravity', 'cline', 'kimi', 'qwen', 'xai', 'copilot', 'pi', 'zed', 'kilocode', 'commandcode', 'mimo-code', 'zcode', 'kiro', 'codebuddy', 'workbuddy', 'proma', 'minimax', 'qoder', 'reasonix', 'deepseek', 'cherrystudio', 'openrouter', 'volcengine', 'ollama', 'newapi'
 ];
 
 // Exact counts, not "at least": a floor check would still pass after new tools land, which is
