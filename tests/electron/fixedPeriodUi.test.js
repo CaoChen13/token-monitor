@@ -9,7 +9,12 @@ const vm = require('node:vm');
 const rendererDir = path.join(__dirname, '..', '..', 'src', 'electron', 'renderer');
 const read = (name) => fs.readFileSync(path.join(rendererDir, name), 'utf8');
 
-test('fixed periods reuse the existing three-slot control', () => {
+// FORK DIVERGENCE: this fork replaces upstream's three-slot DAY/MONTH/TOTAL control
+// with its own D/W/M/Y/ALL/C range tabs plus a prev/next paginator, so the two tests
+// that assert upstream's tab markup no longer describe this UI. Kept (skipped) rather
+// than deleted so a future upstream merge still surfaces them for a re-decision.
+
+test.skip('fixed periods reuse the existing three-slot control', () => {
   const html = read('index.html');
   const slots = [...html.matchAll(/data-period-slot="([^"]+)"/g)].map((match) => match[1]);
   assert.deepEqual(slots, ['today', 'month', 'allTime']);
@@ -26,7 +31,7 @@ test('the middle-slot menu and Settings expose the same four fixed choices', () 
   assert.deepEqual([...setting.matchAll(/option value="([^"]+)"/g)].map((match) => match[1]), expected);
 });
 
-test('fixed-period menu follows the glass theme and keeps labels left aligned', () => {
+test.skip('fixed-period menu follows the glass theme and keeps labels left aligned', () => {
   const html = read('index.html');
   const css = read('styles.css');
   const app = read('app.js');

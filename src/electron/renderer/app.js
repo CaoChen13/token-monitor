@@ -261,11 +261,13 @@ const VIEW_DISPLAY_OPTIONS = [
   { id: 'model', labelKey: 'views.model' },
   { id: 'project', labelKey: 'views.project' },
   { id: 'session', labelKey: 'views.session' },
+  { id: 'heatmap', labelKey: 'views.heatmap' },
   { id: 'limits', labelKey: 'views.limits' },
   { id: 'trends', labelKey: 'views.trends' }
 ];
-const viewPeriodValues = new Set(['today', 'month', 'week', 'last7', 'last30', 'allTime']);
-const viewBreakdownValues = new Set(['home', ...baseBreakdownOrder, 'status', 'limits', 'trends']);
+const viewPeriodValues = new Set(['today', 'month', 'week', 'last7', 'last30', 'allTime', 'range']);
+const rangeModeValues = new Set(['day', 'week', 'month', 'year', 'all', 'custom']);
+const viewBreakdownValues = new Set(['home', ...baseBreakdownOrder, 'status', 'heatmap', 'limits', 'trends']);
 const HOME_MODULE_OPTIONS = [
   { id: 'limits', labelKey: 'home.limits', viewId: 'limits' },
   { id: 'tool', labelKey: 'home.tools', viewId: 'tool' },
@@ -283,6 +285,7 @@ const VIEW_ICON_CLASSES = {
   model: 'view-icon-model',
   project: 'view-icon-project',
   session: 'view-icon-session',
+  heatmap: 'view-icon-trends',
   limits: 'view-icon-limits',
   trends: 'view-icon-trends'
 };
@@ -325,6 +328,24 @@ state.settingsPushRevision = 0;
 state.homeHistoryLoadedSignature = '';
 state.homeHistoryRetrySignature = '';
 state.homeReturnVisible = false;
+const initialPeriod = state.period;
+state.rangeMode = initialPeriod === 'today' ? 'day' : initialPeriod === 'month' ? 'month' : initialPeriod === 'allTime' ? 'all' : 'week';
+state.period = state.rangeMode === 'all' ? 'allTime' : 'range';
+state.refDate = new Date();
+state.customSince = '';
+state.customUntil = '';
+state.rangeParams = {};
+state.rangePeriod = null;
+state.rangeDataKey = '';
+state.rangeCache = new Map();
+state.rangeCacheOrder = [];
+state.rangeLoading = false;
+state.rangeLoadingKey = '';
+state.rangeError = '';
+state.graphDays = [];
+state.graphLoading = false;
+state.graphError = '';
+state.graphKey = '';
 state.appUpdateNotesPresentedVersion = '';
 state.periodMotionActive = false;
 state.animateBarsFromZero = false;
@@ -369,6 +390,19 @@ Object.assign(els, {
   systemGlassInputs: Array.from(document.querySelectorAll('input[name="systemGlassOption"]')),
   totalLabel: document.getElementById('totalLabel'),
   tokenModeToggle: document.getElementById('tokenModeToggle'),
+  rangeModeTabs: document.querySelector('.tabs'),
+  rangePanel: document.getElementById('rangePanel'),
+  rangePaginator: document.getElementById('rangePaginator'),
+  rangePrevButton: document.getElementById('rangePrevButton'),
+  rangeNextButton: document.getElementById('rangeNextButton'),
+  rangeLabelButton: document.getElementById('rangeLabelButton'),
+  rangeCurrentLabel: document.getElementById('rangeCurrentLabel'),
+  rangeQuickPicker: document.getElementById('rangeQuickPicker'),
+  rangeCustomPicker: document.getElementById('rangeCustomPicker'),
+  rangeSinceInput: document.getElementById('rangeSinceInput'),
+  rangeUntilInput: document.getElementById('rangeUntilInput'),
+  rangeMessage: document.getElementById('rangeMessage'),
+  heatmapPanel: document.getElementById('heatmapPanel'),
   floatingBubbleOptions: document.getElementById('floatingBubbleOptions'),
   trayIconOptions: document.getElementById('trayIconOptions'),
   trayOptions: document.getElementById('trayOptions'),
@@ -2181,6 +2215,15 @@ function rowsForPeriod(period) {
   return toolRowsForPeriod(period);
 }
 
+function emptyPeriod() {
+  return { totalTokens: 0, costUsd: 0, clients: {}, clientCosts: {}, models: {}, modelCosts: {}, clientModels: {}, clientModelCosts: {}, sessions: {} };
+}
+
+function currentPeriodData() {
+  if (state.period === 'range') return state.rangePeriod || emptyPeriod();
+  return state.stats?.periods?.[state.period] || emptyPeriod();
+}
+
 function limitViewAvailable() {
   return enabledLimitProviderSet().size > 0;
 }
@@ -2196,7 +2239,7 @@ function effectiveViewDisplayOrderValue() {
 }
 
 function availableBreakdownIds() {
-  const order = ['home', baseBreakdownOrder[0], 'status', 'trends', ...baseBreakdownOrder.slice(1)];
+  const order = ['home', baseBreakdownOrder[0], 'status', 'trends', 'heatmap', ...baseBreakdownOrder.slice(1)];
   let available = state.settings?.historyEnabled === false ? order.filter((id) => id !== 'trends') : order;
   if (state.settings?.projectsEnabled === false) available = available.filter((id) => id !== 'project');
   return limitViewAvailable() ? [...available, 'limits'] : available;
@@ -5519,6 +5562,290 @@ function stopServiceStatusTicker() {
   state.serviceStatusTicker = null;
 }
 
+function toIsoDate(date) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function normalizeDateInput(value) {
+  const raw = String(value || '').trim();
+  return /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : '';
+}
+
+function parseIsoDate(value) {
+  const raw = normalizeDateInput(value);
+  if (!raw) return null;
+  const [year, month, day] = raw.split('-').map(Number);
+  return new Date(year, month - 1, day);
+}
+
+function addDays(date, days) {
+  const next = new Date(date);
+  next.setDate(next.getDate() + days);
+  return next;
+}
+
+function startOfWeekMonday(date) {
+  const day = date.getDay();
+  return addDays(date, day === 0 ? -6 : 1 - day);
+}
+
+function lastDayOfMonth(year, monthIndex) {
+  return new Date(year, monthIndex + 1, 0).getDate();
+}
+
+function rangeParamsForState() {
+  const date = state.refDate instanceof Date ? state.refDate : new Date();
+  const year = date.getFullYear();
+  const month = date.getMonth();
+  if (state.rangeMode === 'all') return null;
+  if (state.rangeMode === 'day') {
+    const day = toIsoDate(date);
+    return { since: day, until: day };
+  }
+  if (state.rangeMode === 'week') {
+    const monday = startOfWeekMonday(date);
+    return { since: toIsoDate(monday), until: toIsoDate(addDays(monday, 6)) };
+  }
+  if (state.rangeMode === 'month') {
+    return {
+      since: `${year}-${String(month + 1).padStart(2, '0')}-01`,
+      until: `${year}-${String(month + 1).padStart(2, '0')}-${String(lastDayOfMonth(year, month)).padStart(2, '0')}`
+    };
+  }
+  if (state.rangeMode === 'year') return { since: `${year}-01-01`, until: `${year}-12-31` };
+  const since = normalizeDateInput(state.customSince);
+  const until = normalizeDateInput(state.customUntil);
+  if (!since && !until) return null;
+  return { ...(since ? { since } : {}), ...(until ? { until } : {}) };
+}
+
+function rangeLabel(params = {}) {
+  if (state.rangeMode === 'all') return t('range.label.all');
+  if (state.rangeMode === 'day' && params.since) return params.since;
+  if (state.rangeMode === 'month' && params.since) return params.since.slice(0, 7);
+  if (state.rangeMode === 'year' && params.since) return params.since.slice(0, 4);
+  if (params.since && params.until) return `${params.since} – ${params.until}`;
+  if (params.since) return `${params.since}+`;
+  if (params.until) return `–${params.until}`;
+  return t('range.label.unset');
+}
+
+function graphParamsForCurrentView() {
+  const params = rangeParamsForState();
+  if (state.period === 'range' && params) return params;
+  return { preset: 'year', year: String(new Date().getFullYear()) };
+}
+
+function paramsKey(params) {
+  return JSON.stringify(params || {});
+}
+
+function rememberRangePeriod(key, period) {
+  if (!key || !period) return;
+  state.rangeCache.set(key, period);
+  state.rangeCacheOrder = state.rangeCacheOrder.filter((item) => item !== key);
+  state.rangeCacheOrder.push(key);
+  while (state.rangeCacheOrder.length > 32) {
+    const oldest = state.rangeCacheOrder.shift();
+    if (oldest) state.rangeCache.delete(oldest);
+  }
+}
+
+function rangePeriodFromBuiltIn(params) {
+  if (!state.stats?.periods || !params?.since || !params?.until) return null;
+  const now = new Date();
+  const today = toIsoDate(now);
+  if (params.since === today && params.until === today) return state.stats.periods.today || null;
+  const monthStart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+  const monthEnd = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(lastDayOfMonth(now.getFullYear(), now.getMonth())).padStart(2, '0')}`;
+  if (params.since === monthStart && params.until === monthEnd) return state.stats.periods.month || null;
+  return null;
+}
+
+function rangeIncludesToday(params) {
+  if (!params) return false;
+  const today = toIsoDate(new Date());
+  return (!params.since || params.since <= today) && (!params.until || params.until >= today);
+}
+
+function applyCachedRangePeriod(params) {
+  if (!params) return false;
+  const key = paramsKey(params);
+  const period = state.rangeCache.get(key) || rangePeriodFromBuiltIn(params);
+  if (!period) return false;
+  state.rangePeriod = period;
+  state.rangeDataKey = key;
+  rememberRangePeriod(key, period);
+  return true;
+}
+
+async function loadRangeUsage(params = state.rangeParams, options = {}) {
+  if (!window.tokenMonitor.getRangeUsage || state.rangeMode === 'all') return;
+  if (!params || Object.keys(params).length === 0 || (params.since && params.until && params.since > params.until)) {
+    state.rangeError = t('range.customIncomplete');
+    renderRangePanel();
+    return;
+  }
+  const requestKey = paramsKey(params);
+  if (options.force !== true && applyCachedRangePeriod(params)) {
+    render();
+    return;
+  }
+  if (state.rangeLoadingKey === requestKey) return;
+  state.rangeParams = { ...params };
+  state.rangeLoadingKey = requestKey;
+  if (!options.silent) {
+    state.rangeLoading = true;
+    state.rangeError = '';
+    renderRangePanel();
+  }
+  try {
+    const result = await window.tokenMonitor.getRangeUsage(state.rangeParams);
+    if (state.rangeLoadingKey !== requestKey) return;
+    if (!result?.ok) throw new Error(result?.error || t('range.loadFailed'));
+    state.rangePeriod = result.period || emptyPeriod();
+    state.rangeDataKey = requestKey;
+    rememberRangePeriod(requestKey, state.rangePeriod);
+  } catch (error) {
+    if (state.rangeLoadingKey !== requestKey) return;
+    state.rangeError = error.message || t('range.loadFailed');
+    state.rangePeriod = emptyPeriod();
+  } finally {
+    if (state.rangeLoadingKey === requestKey) {
+      state.rangeLoading = false;
+      state.rangeLoadingKey = '';
+      render();
+    }
+  }
+}
+
+function ensureRangeLoaded() {
+  if (state.period !== 'range') return;
+  const params = rangeParamsForState();
+  if (!params) return;
+  const key = paramsKey(params);
+  const builtIn = rangePeriodFromBuiltIn(params);
+  if (builtIn) {
+    state.rangeParams = { ...params };
+    state.rangePeriod = builtIn;
+    state.rangeDataKey = key;
+    return;
+  }
+  if (state.rangeDataKey === key || state.rangeLoadingKey === key) return;
+  if (applyCachedRangePeriod(params)) return;
+  loadRangeUsage(params).catch(() => {});
+}
+
+async function loadGraphData(force = false) {
+  if (!window.tokenMonitor.getGraphData || state.graphLoading) return;
+  const params = graphParamsForCurrentView();
+  const key = paramsKey(params);
+  if (!force && state.graphKey === key && (state.graphDays.length || state.graphError)) return;
+  state.graphKey = key;
+  state.graphLoading = true;
+  state.graphError = '';
+  renderHeatmapPanel();
+  try {
+    const result = await window.tokenMonitor.getGraphData(params);
+    if (!result?.ok) throw new Error(result?.error || t('heatmap.loadFailed'));
+    state.graphDays = Array.isArray(result.days) ? result.days : [];
+  } catch (error) {
+    state.graphError = error.message || t('heatmap.loadFailed');
+    state.graphDays = [];
+  } finally {
+    state.graphLoading = false;
+    renderHeatmapPanel();
+  }
+}
+
+function renderRangePanel() {
+  if (!els.rangePanel) return;
+  const visible = state.rangeMode !== 'all';
+  els.rangePanel.classList.toggle('hidden', !visible);
+  if (!visible) return;
+  const custom = state.rangeMode === 'custom';
+  els.rangePaginator?.classList.toggle('hidden', custom);
+  els.rangeCustomPicker?.classList.toggle('hidden', !custom);
+  const params = rangeParamsForState();
+  if (els.rangeCurrentLabel) els.rangeCurrentLabel.textContent = rangeLabel(params || {});
+  if (els.rangeQuickPicker) els.rangeQuickPicker.value = toIsoDate(state.refDate instanceof Date ? state.refDate : new Date());
+  if (els.rangeSinceInput) els.rangeSinceInput.value = state.customSince || '';
+  if (els.rangeUntilInput) els.rangeUntilInput.value = state.customUntil || '';
+  if (els.rangeMessage) {
+    els.rangeMessage.classList.toggle('error', Boolean(state.rangeError));
+    if (state.rangeLoading) els.rangeMessage.textContent = t('range.loading');
+    else if (state.rangeError) els.rangeMessage.textContent = state.rangeError;
+    else els.rangeMessage.textContent = params ? t('range.showing', { range: rangeLabel(params) }) : t('range.customIncomplete');
+  }
+}
+
+function heatmapCells(days) {
+  if (!days.length) return [];
+  const byDate = new Map(days.map((day) => [day.date, day]));
+  const start = new Date(`${days[0].date}T00:00:00`);
+  const end = new Date(`${days[days.length - 1].date}T00:00:00`);
+  start.setDate(start.getDate() - start.getDay());
+  const cells = [];
+  for (let cursor = new Date(start); cursor <= end; cursor.setDate(cursor.getDate() + 1)) {
+    const date = toIsoDate(cursor);
+    cells.push(byDate.get(date) || { date, totalTokens: 0, costUsd: 0, messages: 0, intensity: 0 });
+  }
+  return cells;
+}
+
+function renderHeatmapPanel() {
+  if (!els.heatmapPanel) return;
+  const visible = state.breakdown === 'heatmap' && !state.openSession;
+  els.heatmapPanel.classList.toggle('hidden', !visible);
+  if (!visible) return;
+  if (state.graphLoading) {
+    const loading = document.createElement('div');
+    loading.className = 'heatmap-empty';
+    loading.textContent = t('heatmap.loading');
+    els.heatmapPanel.replaceChildren(loading);
+    return;
+  }
+  if (state.graphError) {
+    const error = document.createElement('div');
+    error.className = 'heatmap-empty error';
+    error.textContent = state.graphError;
+    els.heatmapPanel.replaceChildren(error);
+    return;
+  }
+  const days = state.graphDays.slice().sort((a, b) => a.date.localeCompare(b.date));
+  if (!days.length) {
+    const empty = document.createElement('div');
+    empty.className = 'heatmap-empty';
+    empty.textContent = t('heatmap.empty');
+    els.heatmapPanel.replaceChildren(empty);
+    return;
+  }
+  const total = days.reduce((sum, day) => sum + Number(day.totalTokens || 0), 0);
+  const head = document.createElement('div');
+  head.className = 'heatmap-head';
+  const title = document.createElement('strong');
+  title.textContent = t('views.heatmap');
+  const meta = document.createElement('span');
+  meta.textContent = `${rangeLabel(graphParamsForCurrentView())} · ${formatNumber(total)}`;
+  head.append(title, meta);
+  const wrap = document.createElement('div');
+  wrap.className = 'heatmap-grid-wrap';
+  const grid = document.createElement('div');
+  grid.className = 'heatmap-grid';
+  for (const day of heatmapCells(days)) {
+    const cell = document.createElement('div');
+    cell.className = 'heatmap-day';
+    cell.dataset.level = String(Math.max(0, Math.min(4, Number(day.intensity || 0))));
+    cell.title = `${day.date}: ${formatNumber(day.totalTokens || 0)} · ${formatCost(day.costUsd || 0)}`;
+    grid.append(cell);
+  }
+  wrap.append(grid);
+  els.heatmapPanel.replaceChildren(head, wrap);
+}
+
 async function openSessionDetail({ client, sessionId, sessionCost, title }) {
   const request = { client, sessionId, sessionCost, title, period: state.period, detail: null };
   state.openSession = request;
@@ -6936,7 +7263,7 @@ function renderHome() {
   hideHomeActivityTooltip({ preserveHover: true });
   state.homeActivityResizeObserver?.disconnect();
   state.homeActivityResizeObserver = null;
-  const period = state.stats.periods?.[state.period] || { totalTokens: 0, costUsd: 0, clients: {} };
+  const period = currentPeriodData();
   const moduleIds = homeModuleIds();
   if (moduleIds.includes('trends')) void loadHomeHistory();
   if (moduleIds.length === 0) {
@@ -6981,6 +7308,8 @@ function renderHome() {
 
 function render() {
   if (!state.stats) return;
+  ensureRangeLoaded();
+  renderRangePanel();
   renderSessionUsageArchiveStatus();
   ensureBreakdownVisible();
   renderViewSwitcher();
@@ -7003,7 +7332,7 @@ function render() {
   }
   if (state.openSession && state.breakdown !== 'session') { state.openSession = null; els.sessionDetail.classList.add('hidden'); els.sessionDetail.replaceChildren(); els.sessionDetailHead.classList.add('hidden'); els.sessionDetailHead.replaceChildren(); }
   if (state.openSession) { els.sessionDetail.classList.remove('hidden'); els.sessionDetailHead.classList.remove('hidden'); } else { els.sessionDetail.classList.add('hidden'); els.sessionDetailHead.classList.add('hidden'); }
-  const period = state.stats.periods?.[state.period] || { totalTokens: 0, costUsd: 0, clients: {} };
+  const period = currentPeriodData();
   const fixedUnavailable = derivedPeriod && state.fixedPeriodSnapshot?.status !== 'ready';
   const detailUnavailable = derivedPeriod
     && !fixedPeriodRangesApi.supportsBreakdown(state.period, state.breakdown, {
@@ -7052,6 +7381,7 @@ function render() {
     updateTotalCompact(nextTotal);
   }
   state.currentTotal = nextTotal;
+  if (els.totalLabel) els.totalLabel.textContent = state.rangeMode === 'all' ? t('range.totalAll') : t('range.totalSelected');
   if (els.tokenModeToggle) {
     const isEffective = state.tokenDisplayMode === 'effective';
     els.tokenModeToggle.textContent = isEffective ? t('tokens.mode.effective') : t('tokens.mode.nominal');
@@ -7067,6 +7397,7 @@ function render() {
   // pointerleave — dismiss the body-level tooltip here (renderHome covers rerenders).
   if (state.breakdown !== 'home') hideHomeActivityTooltip();
   if (state.breakdown === 'status') ensureServiceStatusTicker(); else stopServiceStatusTicker();
+  els.heatmapPanel?.classList.add('hidden');
   if (state.breakdown === 'home') {
     els.breakdown.classList.add('hidden');
     els.serviceStatusPanel?.classList.add('hidden');
@@ -7074,6 +7405,14 @@ function render() {
     els.limitsPanel.classList.add('hidden');
     els.homePanel.classList.remove('hidden');
     renderHome();
+  } else if (state.breakdown === 'heatmap') {
+    els.homePanel.classList.add('hidden');
+    els.breakdown.classList.add('hidden');
+    els.serviceStatusPanel?.classList.add('hidden');
+    els.trendsPanel.classList.add('hidden');
+    els.limitsPanel.classList.add('hidden');
+    renderHeatmapPanel();
+    loadGraphData(false).catch(() => {});
   } else if (state.breakdown === 'limits') {
     els.homePanel.classList.add('hidden');
     els.breakdown.classList.add('hidden');
@@ -7111,9 +7450,9 @@ function render() {
     els.breakdown.classList.remove('hidden');
     const rows = rowsForPeriod(period);
     let incompleteHint = '';
-    if (state.breakdown === 'project' && projectRowsApi.projectBreakdownIncomplete(state.stats, state.period)) {
+    if (state.breakdown === 'project' && state.period !== 'range' && projectRowsApi.projectBreakdownIncomplete(state.stats, state.period)) {
       incompleteHint = 'projects.incomplete';
-    } else if (state.breakdown === 'session' && sessionRowsApi.sessionBreakdownIncomplete(state.stats, state.period)) {
+    } else if (state.breakdown === 'session' && state.period !== 'range' && sessionRowsApi.sessionBreakdownIncomplete(state.stats, state.period)) {
       incompleteHint = 'sessions.incomplete';
     }
     renderRows(rows, { incompleteHint });
@@ -7247,6 +7586,13 @@ function overlayAllTimeSessions(stats) {
   return stats;
 }
 
+function refreshLiveRange() {
+  if (state.period !== 'range') return;
+  const params = rangeParamsForState();
+  if (!params || rangePeriodFromBuiltIn(params) || !rangeIncludesToday(params)) return;
+  loadRangeUsage(params, { force: true, silent: true }).catch(() => {});
+}
+
 async function ensurePricingForStats() {
   const modelIds = effectiveTokensApi.modelIdsInPeriods(state.stats?.periods)
     .filter((id) => !(id in state.pricingByModel));
@@ -7303,6 +7649,7 @@ async function refreshStats(options = {}) {
         renderOnComplete: false
       });
     }
+    refreshLiveRange();
     maybeUpdateBarsIcon();
     if (feedback) settleRefreshButtonState('refreshed');
   } catch (error) {
@@ -7337,21 +7684,40 @@ function publishViewState() {
   window.tokenMonitor.setViewState?.({ period: state.period, breakdown: state.breakdown });
 }
 
-function setPeriod(period) {
-  const next = normalizeInitialViewValue(period, viewPeriodValues, state.period);
-  if (next === state.period) {
-    if (fixedPeriodRangesApi.isDerived(next) && state.fixedPeriodHistoryFailed) {
-      void warmFixedPeriodHistory({ retryFailed: true, renderOnComplete: true });
-    }
-    publishViewState();
-    return false;
-  }
-  state.period = next;
-  if (fixedPeriodRangesApi.isDerived(next) && state.fixedPeriodHistoryFailed) {
-    void warmFixedPeriodHistory({ retryFailed: true, renderOnComplete: true });
-  }
+function setRangeMode(mode, nextDate = null) {
+  const next = normalizeInitialViewValue(mode, rangeModeValues, state.rangeMode);
+  state.rangeMode = next;
+  state.period = next === 'all' ? 'allTime' : 'range';
+  if (nextDate instanceof Date && !Number.isNaN(nextDate.getTime())) state.refDate = new Date(nextDate);
+  state.rangeError = '';
+  state.rangeParams = rangeParamsForState() || {};
+  state.rangePeriod = null;
+  state.rangeDataKey = '';
+  applyCachedRangePeriod(state.rangeParams);
+  state.graphDays = [];
+  state.graphError = '';
+  state.graphKey = '';
+  state.rowSignature = '';
   publishViewState();
-  return true;
+  syncPeriodTabs();
+  render();
+  ensureRangeLoaded();
+  if (state.breakdown === 'heatmap') loadGraphData(true).catch(() => {});
+}
+
+function shiftRangeDate(direction) {
+  const current = new Date(state.refDate instanceof Date ? state.refDate : new Date());
+  if (state.rangeMode === 'day') current.setDate(current.getDate() + direction);
+  else if (state.rangeMode === 'week') current.setDate(current.getDate() + direction * 7);
+  else if (state.rangeMode === 'month') current.setMonth(current.getMonth() + direction);
+  else if (state.rangeMode === 'year') current.setFullYear(current.getFullYear() + direction);
+  setRangeMode(state.rangeMode, current);
+}
+
+function applyCustomRange() {
+  state.customSince = normalizeDateInput(els.rangeSinceInput?.value);
+  state.customUntil = normalizeDateInput(els.rangeUntilInput?.value);
+  setRangeMode('custom');
 }
 
 function setBreakdown(breakdown, options = {}) {
@@ -8350,11 +8716,10 @@ async function refreshHubBuildStatus() {
 
 function syncPeriodTabs() {
   const tabs = Array.from(document.querySelectorAll('.tab'));
-  const activeSlot = fixedPeriodRangesApi.slotForSelection(state.period);
-  const activeIndex = Math.max(0, tabs.findIndex((tab) => tab.dataset.periodSlot === activeSlot));
+  const activeIndex = Math.max(0, tabs.findIndex((tab) => tab.dataset.rangeMode === state.rangeMode));
   document.querySelector('.tabs')?.style.setProperty('--period-index', String(activeIndex));
   for (const tab of tabs) {
-    const active = tab.dataset.periodSlot === activeSlot;
+    const active = tab.dataset.rangeMode === state.rangeMode;
     tab.classList.toggle('active', active);
     tab.setAttribute('aria-pressed', String(active));
   }
@@ -10963,17 +11328,8 @@ for (const tab of document.querySelectorAll('.tab')) {
       ? fixedPeriodRangesApi.normalizeMonthMode(state.settings?.periodMonthMode)
       : tab.dataset.period;
     const snapshot = captureBreakdownMotion();
-    if (!setPeriod(targetPeriod)) return;
-    syncPeriodTabs();
-    if (state.openSession && fixedPeriodRangesApi.supportsBreakdown(state.period, 'session')) {
-      openSessionDetail(state.openSession);
-    } else if (state.openSession) {
-      state.openSession = null;
-    }
-    state.rowSignature = '';
-    state.periodMotionActive = true;
-    render();
-    state.periodMotionActive = false;
+    setRangeMode(tab.dataset.rangeMode, new Date());
+    if (state.openSession) openSessionDetail(state.openSession);
     animateBreakdownFrom(snapshot, { duration: 800 });
   });
 }
@@ -11039,6 +11395,19 @@ document.addEventListener('keydown', (event) => {
   }
 });
 
+els.rangePrevButton?.addEventListener('click', () => shiftRangeDate(-1));
+els.rangeNextButton?.addEventListener('click', () => shiftRangeDate(1));
+els.rangeLabelButton?.addEventListener('click', () => {
+  if (!els.rangeQuickPicker) return;
+  try { els.rangeQuickPicker.showPicker(); } catch (_) { els.rangeQuickPicker.click(); }
+});
+els.rangeQuickPicker?.addEventListener('change', () => {
+  const date = parseIsoDate(els.rangeQuickPicker.value);
+  if (date) setRangeMode(state.rangeMode, date);
+});
+els.rangeSinceInput?.addEventListener('change', applyCustomRange);
+els.rangeUntilInput?.addEventListener('change', applyCustomRange);
+
 els.breakdown.addEventListener('click', (event) => {
   if (state.breakdown !== 'session') return;
   const rowEl = event.target.closest('.row');
@@ -11050,7 +11419,7 @@ els.breakdown.addEventListener('click', (event) => {
   const match = key.match(/^session:([^:]+):(.+)$/);
   if (!match) return;
   const sessionId = client === 'reasonix' ? `reasonix:${match[2]}` : match[2];
-  const period = state.stats?.periods?.[state.period];
+  const period = currentPeriodData();
   const session = client === 'reasonix'
     ? state.stats?.nativeSessions?.[state.period]?.[sessionId]
     : period?.sessions?.[`${client}:${sessionId}`];
@@ -11482,7 +11851,15 @@ els.refreshButton.addEventListener('click', () => {
   // used all over the settings/account flows, and folding those into it would re-run
   // the expensive `tokscale graph`, plus the Cursor and Antigravity sync subprocesses,
   // on every one of them.
-  else refreshStats({ force: true, forceHistory: true, forceSelfSync: true, feedback: true });
+  else {
+    refreshStats({ force: true, forceHistory: true, forceSelfSync: true, feedback: true }).then(() => {
+      const params = rangeParamsForState();
+      if (state.period === 'range' && params && !rangePeriodFromBuiltIn(params)) {
+        loadRangeUsage(params, { force: true }).catch(() => {});
+      }
+      if (state.breakdown === 'heatmap') loadGraphData(true).catch(() => {});
+    });
+  }
 });
 els.minButton.addEventListener('click', () => window.tokenMonitor.minimize());
 els.closeButton.addEventListener('click', () => window.tokenMonitor.close());
@@ -11735,6 +12112,7 @@ window.tokenMonitor.onStatsPush?.((payload) => {
       statsRenderScheduler.request();
       void warmFixedPeriodHistory({ renderOnComplete: false });
     }
+    refreshLiveRange();
     maybeUpdateBarsIcon();
   }
   restartTimer();

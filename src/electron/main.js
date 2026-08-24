@@ -68,7 +68,7 @@ function electronProviderDeps(deps = {}) {
   return { ...deps, fetch: electronLimitsFetch() };
 }
 const { DEFAULT_CLIENTS, KNOWN_CLIENTS, clientsCsvForSetting } = require('../shared/clientTracking');
-const { clientDiagnosticRoots, lookupModelPricing, normalizeHistoryIntervalMs, visibleDiagnosticRoots } = require('../shared/collector');
+const { clientDiagnosticRoots, collectGraphData, collectRangeUsageOnce, lookupModelPricing, normalizeHistoryIntervalMs, visibleDiagnosticRoots } = require('../shared/collector');
 const { deviceRecordFromAnchor } = require('../shared/anchorSeed');
 const { sendWhenRendererReady } = require('./deferredWindowSend');
 const { createDeviceRuntime } = require('../shared/deviceRuntime');
@@ -366,7 +366,7 @@ const SMART_COLLECTION_INTERVAL_MS = 10 * 60 * 1000;
 const DEFAULT_COLLECTION_INTERVAL_MS = 5 * 60 * 1000;
 const HUB_DEFAULT_PORT = 17321;
 const KNOWN_CLIENT_LIST = KNOWN_CLIENTS.split(',').map((id) => ({ id }));
-const DEFAULT_VIEW_LIST = ['home', 'tool', 'status', 'device', 'model', 'project', 'session', 'limits', 'trends'].map((id) => ({ id }));
+const DEFAULT_VIEW_LIST = ['home', 'tool', 'status', 'device', 'model', 'project', 'session', 'heatmap', 'limits', 'trends'].map((id) => ({ id }));
 const DEFAULT_HOME_MODULE_LIST = ['limits', 'tool', 'device', 'model', 'trends'].map((id) => ({ id }));
 const TRAY_OPEN_VIEW_IDS = new Set(['home', 'project', 'session', 'limits', 'trends', 'status']);
 
@@ -5043,6 +5043,35 @@ async function fetchStats(options = {}) {
   return injectLocalDeviceStatus(composeLocalSyncStats(stats, lastCollectedDevice));
 }
 
+async function fetchRangeUsage(params = {}) {
+  try {
+    const period = await collectRangeUsageOnce({
+      clients: clientsCsvForSetting(settings.clients),
+      commandTimeoutMs: 120 * 1000,
+      projectsEnabled: settings.projectsEnabled !== false,
+      logger: (message) => console.log(`[range] ${message}`),
+      ...params
+    });
+    return { ok: true, period, updatedAt: new Date().toISOString() };
+  } catch (error) {
+    return { ok: false, error: error.message, period: null, updatedAt: new Date().toISOString() };
+  }
+}
+
+async function fetchGraphData(params = {}) {
+  try {
+    const days = await collectGraphData({
+      clients: clientsCsvForSetting(settings.clients),
+      commandTimeoutMs: 120 * 1000,
+      logger: (message) => console.log(`[graph] ${message}`),
+      ...params
+    });
+    return { ok: true, days, updatedAt: new Date().toISOString() };
+  } catch (error) {
+    return { ok: false, error: error.message, days: [], updatedAt: new Date().toISOString() };
+  }
+}
+
 function managedPricingSidecarPath() {
   return path.join(app.getPath('userData'), 'tokscale-managed-pricing.json');
 }
@@ -6409,6 +6438,8 @@ app.whenReady().then(() => {
     maybeAdoptSharedSubscriptionRevision(stats);
     return electronPresentationStats(stats);
   });
+  ipcMain.handle('usage:range', (_event, params) => fetchRangeUsage(params));
+  ipcMain.handle('usage:graph', (_event, params) => fetchGraphData(params));
   ipcMain.handle('export:now', async () => {
     const result = await dialog.showOpenDialog({
       properties: ['openDirectory', 'createDirectory'],

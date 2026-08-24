@@ -15,11 +15,14 @@
           <div id="status" class="status">Starting</div>
         </div>
         <div class="title-controls">
-          <nav class="tabs" aria-label="Period tabs">
+          <nav class="tabs" aria-label="Range mode" data-i18n-aria-label="range.mode">
             <span class="tab-indicator" aria-hidden="true"></span>
-            <button class="tab active" data-period="today" data-period-slot="today">DAY</button>
-            <button id="monthPeriodTab" class="tab" data-period="month" data-period-slot="month" aria-haspopup="menu" aria-expanded="false">MONTH</button>
-            <button class="tab" data-period="allTime" data-period-slot="allTime">TOTAL</button>
+            <button class="tab active" data-range-mode="day" data-i18n="range.mode.day">D</button>
+            <button class="tab" data-range-mode="week" data-i18n="range.mode.week">W</button>
+            <button class="tab" data-range-mode="month" data-i18n="range.mode.month">M</button>
+            <button class="tab" data-range-mode="year" data-i18n="range.mode.year">Y</button>
+            <button class="tab" data-range-mode="all" data-i18n="range.mode.all">ALL</button>
+            <button class="tab" data-range-mode="custom" data-i18n="range.mode.custom">C</button>
           </nav>
           <div id="monthPeriodMenu" class="view-switcher-menu period-menu hidden" role="menu" aria-labelledby="monthPeriodTab">
             <button class="view-switcher-menu-item" type="button" role="menuitemradio" data-fixed-period="month"><span class="view-switcher-menu-label" data-i18n="periodRange.month">This month</span></button>
@@ -1493,6 +1496,24 @@
         </div>
       </section>
 
+      <section id="rangePanel" class="range-panel hidden">
+        <div id="rangePaginator" class="range-paginator">
+          <button id="rangePrevButton" class="range-page-button" type="button" aria-label="Previous range" data-i18n-aria-label="range.previous">‹</button>
+          <button id="rangeLabelButton" class="range-label-button" type="button" aria-label="Choose date" data-i18n-aria-label="range.chooseDate">
+            <span class="range-calendar-icon" aria-hidden="true"></span>
+            <span id="rangeCurrentLabel" class="range-current-label"></span>
+          </button>
+          <input id="rangeQuickPicker" class="range-quick-picker" type="date" tabindex="-1" aria-hidden="true" />
+          <button id="rangeNextButton" class="range-page-button" type="button" aria-label="Next range" data-i18n-aria-label="range.next">›</button>
+        </div>
+        <div id="rangeCustomPicker" class="range-custom-picker hidden">
+          <input id="rangeSinceInput" type="date" aria-label="Start date" data-i18n-aria-label="range.startDate" />
+          <span aria-hidden="true">–</span>
+          <input id="rangeUntilInput" type="date" aria-label="End date" data-i18n-aria-label="range.endDate" />
+        </div>
+        <div id="rangeMessage" class="range-message"></div>
+      </section>
+
       <section class="total-panel">
         <div class="label-row"><span id="totalLabel">TOTAL TOKENS</span><button id="tokenModeToggle" class="token-mode-toggle" type="button"></button></div>
         <div class="total-number-row"><div id="totalTokens" class="total-number">0</div><div id="totalTokensCompact" class="total-compact hidden" aria-hidden="true"></div></div>
@@ -1510,6 +1531,7 @@
 
       <section id="homePanel" class="home-panel hidden"></section>
       <section id="breakdown" class="breakdown"></section>
+      <section id="heatmapPanel" class="heatmap-panel hidden"></section>
       <div id="session-detail-head" class="detail-head hidden"></div>
       <div id="session-detail" class="session-detail hidden"></div>
       <section id="serviceStatusPanel" class="service-status-panel hidden"></section>

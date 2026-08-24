@@ -30,7 +30,7 @@ const {
 } = require('./usage');
 const { collectWslUsage: collectWslUsageImpl, emptyWslBundle, probeWslState: probeWslStateImpl } = require('./wslUsage');
 const { hermesProfileWatchDirs, resolveHermesHome } = require('./hermesProfiles');
-const { localDayKey, mergeHistories, parseGraphResult, normalizeHistory } = require('./history');
+const { computeIntensities, localDayKey, mergeHistories, parseGraphResult, normalizeHistory } = require('./history');
 const { retainDailyHistory, retainLiveDailyHistory } = require('./dailyHistoryArchive');
 const cursorAuth = require('./cursorAuth');
 const { claudeSessionRoots } = require('./claudePaths');
@@ -307,6 +307,58 @@ function runTokscaleGraph({ clients, commandTimeoutMs }) {
       spawnTokscaleJson(runArgs(filtered), commandTimeoutMs, command)
     ))
   ));
+}
+
+function normalizeDateArg(value) {
+  const raw = String(value || '').trim();
+  return /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : '';
+}
+
+function normalizeYearArg(value) {
+  const raw = String(value || '').trim();
+  return /^\d{4}$/.test(raw) ? raw : '';
+}
+
+function buildRangeFlags({ preset, since, until, year } = {}) {
+  const normalizedPreset = String(preset || '').trim().toLowerCase();
+  if (normalizedPreset === 'today') return ['--today'];
+  if (normalizedPreset === 'week') return ['--week'];
+  if (normalizedPreset === 'month') return ['--month'];
+  if (normalizedPreset === 'year') return ['--year', normalizeYearArg(year) || String(new Date().getFullYear())];
+  const flags = [];
+  const start = normalizeDateArg(since);
+  const end = normalizeDateArg(until);
+  if (start) flags.push('--since', start);
+  if (end) flags.push('--until', end);
+  return flags.length > 0 ? flags : ['--today'];
+}
+
+function graphRangeBounds({ preset, since, until, year } = {}) {
+  const start = normalizeDateArg(since);
+  const end = normalizeDateArg(until);
+  if (start || end) return { since: start, until: end };
+  const normalizedPreset = String(preset || '').trim().toLowerCase();
+  const now = new Date();
+  const today = localTodayKey(now);
+  if (normalizedPreset === 'today') return { since: today, until: today };
+  if (normalizedPreset === 'year') {
+    const y = normalizeYearArg(year) || String(now.getFullYear());
+    return { since: `${y}-01-01`, until: `${y}-12-31` };
+  }
+  return { since: '', until: '' };
+}
+
+function ensureGraphIntensities(days) {
+  const list = Array.isArray(days) ? days : [];
+  computeIntensities(list);
+  if (list.some((day) => Number(day.intensity || 0) > 0)) return list;
+  const maxTokens = list.reduce((max, day) => Math.max(max, Number(day.tokens || 0)), 0);
+  if (maxTokens <= 0) return list;
+  for (const day of list) {
+    const ratio = Number(day.tokens || 0) / maxTokens;
+    day.intensity = ratio >= 0.75 ? 4 : ratio >= 0.5 ? 3 : ratio >= 0.25 ? 2 : ratio > 0 ? 1 : 0;
+  }
+  return list;
 }
 
 function lookupModelPricing(modelId, commandTimeoutMs = 15000) {
@@ -1172,6 +1224,49 @@ async function collectHistoryOnce(options) {
   const result = history.daily.length || history.monthly.length ? history : null;
   reportStatus(failureCode === null);
   return result;
+}
+
+async function collectRangeUsageOnce(options = {}) {
+  const normalizedClients = normalizeClientsCsv(options.clients);
+  const tokscaleClients = normalizedClients
+    ? normalizedClients.split(',').filter((client) => client !== 'proma').join(',')
+    : '';
+  if (!tokscaleClients) return emptyPeriod();
+  await maybeSyncCursor(tokscaleClients, options.logger);
+  await maybeSyncAntigravity(tokscaleClients, options.logger, options.homeDir || os.homedir());
+  const json = await runTokscale({
+    clients: tokscaleClients,
+    flags: buildRangeFlags(options),
+    commandTimeoutMs: options.commandTimeoutMs
+  });
+  const period = extractUsageFromTokscale(json);
+  if (options.projectsEnabled !== false) {
+    applySessionTimestamps({ range: period }, options.homeDir || os.homedir(), { retryMisses: true });
+  }
+  return period;
+}
+
+async function collectGraphData(options = {}) {
+  const normalizedClients = normalizeClientsCsv(options.clients);
+  const tokscaleClients = normalizedClients
+    ? normalizedClients.split(',').filter((client) => client !== 'proma').join(',')
+    : '';
+  if (!tokscaleClients) return [];
+  await maybeSyncCursor(tokscaleClients, options.logger);
+  await maybeSyncAntigravity(tokscaleClients, options.logger, options.homeDir || os.homedir());
+  const raw = await runTokscaleGraph({ clients: tokscaleClients, commandTimeoutMs: options.commandTimeoutMs });
+  const { since, until } = graphRangeBounds(options);
+  const days = parseGraphResult(raw).contributions
+    .filter((day) => (!since || day.date >= since) && (!until || day.date <= until))
+    .map((day) => ({ ...day }));
+  ensureGraphIntensities(days);
+  return days.map((day) => ({
+    date: day.date,
+    totalTokens: Math.max(0, Math.round(Number(day.tokens || 0))),
+    costUsd: Number(day.cost || 0) || 0,
+    messages: Math.max(0, Math.round(Number(day.messages || 0))),
+    intensity: Math.max(0, Math.min(4, Math.round(Number(day.intensity || 0))))
+  }));
 }
 
 function shouldIncludeHistory(nowMs, lastHistoryAtMs, historyIntervalMs, force, enabled = true) {
@@ -3713,10 +3808,15 @@ function startCollector(options) {
 }
 
 module.exports = {
+  _buildRangeFlags: buildRangeFlags,
+  _ensureGraphIntensities: ensureGraphIntensities,
+  _graphRangeBounds: graphRangeBounds,
   applySessionTimestamps,
   projectIdentity,
   projectPathFromJsonl,
   collectHistoryOnce,
+  collectGraphData,
+  collectRangeUsageOnce,
   collectUsageOnce,
   clientActivityDaysFromHistory,
   clientDataDirPresence,
