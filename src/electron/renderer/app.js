@@ -200,6 +200,7 @@ const {
 const deviceBreakdownApi = window.TokenMonitorDeviceBreakdown;
 const usageAttributionRowsApi = window.TokenMonitorUsageAttributionRows;
 const projectRowsApi = window.TokenMonitorProjectRows;
+const effectiveTokensApi = window.TokenMonitorEffectiveTokens;
 const sessionDetailApi = window.TokenMonitorSessionDetail;
 const windowShortcutApi = window.TokenMonitorWindowShortcut;
 const LIMIT_REFRESH_OPTIONS = [60000, 120000, 300000, 900000, 1800000];
@@ -340,6 +341,8 @@ state.fixedPeriodHistoryPromise = null;
 state.fixedPeriodHistoryCoordinator = null;
 state.fixedPeriodSnapshot = null;
 state.periodMenuOpen = false;
+state.tokenDisplayMode = 'nominal';
+state.pricingByModel = {};
 let directBreakdownOverride = null;
 state.projectSettingsExpanded = false;
 state.homeActivitySettingsExpanded = false;
@@ -364,6 +367,8 @@ Object.assign(els, {
   viewBackRow: document.getElementById('viewBackRow'),
   backHomeButton: document.getElementById('backHomeButton'),
   systemGlassInputs: Array.from(document.querySelectorAll('input[name="systemGlassOption"]')),
+  totalLabel: document.getElementById('totalLabel'),
+  tokenModeToggle: document.getElementById('tokenModeToggle'),
   floatingBubbleOptions: document.getElementById('floatingBubbleOptions'),
   trayIconOptions: document.getElementById('trayIconOptions'),
   trayOptions: document.getElementById('trayOptions'),
@@ -2111,8 +2116,9 @@ function periodAttributionRows(period, values, costs) {
 }
 
 function toolRowsForPeriod(period) {
+  const useEffective = state.tokenDisplayMode === 'effective';
   const clientRows = periodAttributionRows(period, period?.clients, period?.clientCosts)
-    .map(({ key: client, value, cost }) => ({ key: client, name: client === usageAttributionRowsApi.UNATTRIBUTED_KEY ? t('dashboard.tooltip.unclassified') : clientLabels[client] || client, value, cost, color: clientColors[client] || clientColors.default, stale: false, cacheReadTokens: attributionComponent(period, 'clientCacheReads', client), cacheWriteTokens: attributionComponent(period, 'clientCacheWrites', client), outputTokens: attributionComponent(period, 'clientOutputs', client), unclassifiedTokens: attributionComponent(period, 'clientUnclassifiedTokens', client) }));
+    .map(({ key: client, value, cost }) => ({ key: client, name: client === usageAttributionRowsApi.UNATTRIBUTED_KEY ? t('dashboard.tooltip.unclassified') : clientLabels[client] || client, value: useEffective && client !== usageAttributionRowsApi.UNATTRIBUTED_KEY ? Math.round(effectiveTokensApi.clientEffectiveTokens(client, period, state.pricingByModel)) : value, cost, color: clientColors[client] || clientColors.default, stale: false, cacheReadTokens: attributionComponent(period, 'clientCacheReads', client), cacheWriteTokens: attributionComponent(period, 'clientCacheWrites', client), outputTokens: attributionComponent(period, 'clientOutputs', client), unclassifiedTokens: attributionComponent(period, 'clientUnclassifiedTokens', client) }));
   if (clientRows.length > 0) {
     const usageSortedRows = clientRows.sort((a, b) => b.value - a.value);
     return clientDisplayPreferencesApi.applyClientDisplayPreferences(usageSortedRows, state.settings?.clientDisplayOrder, state.settings?.hiddenClients, KNOWN_CLIENTS, state.settings?.pinnedClients);
@@ -2122,10 +2128,11 @@ function toolRowsForPeriod(period) {
 }
 
 function modelRowsForPeriod(period) {
+  const useEffective = state.tokenDisplayMode === 'effective';
   const modelRows = periodAttributionRows(period, period?.models, period?.modelCosts).map(({ key: model, value, cost }) => ({
     key: model,
     name: model === usageAttributionRowsApi.UNATTRIBUTED_KEY ? t('dashboard.tooltip.unclassified') : model,
-    value,
+    value: useEffective && model !== usageAttributionRowsApi.UNATTRIBUTED_KEY ? Math.round(effectiveTokensApi.modelEffectiveTokens(model, period, state.pricingByModel)) : value,
     cost,
     color: modelColor(model),
     stale: false,
@@ -7017,7 +7024,9 @@ function render() {
     return;
   }
   els.fixedPeriodMessage.classList.add('hidden');
-  const nextTotal = Number(period.totalTokens || 0);
+  const nextTotal = state.tokenDisplayMode === 'effective'
+    ? Math.round(effectiveTokensApi.periodEffectiveTotal(period, state.pricingByModel))
+    : Number(period.totalTokens || 0);
   const totalChanged = nextTotal !== state.currentTotal;
   if (state.suppressInitialNumberAnimation) {
     cancelNumberAnimation();
@@ -7043,6 +7052,11 @@ function render() {
     updateTotalCompact(nextTotal);
   }
   state.currentTotal = nextTotal;
+  if (els.tokenModeToggle) {
+    const isEffective = state.tokenDisplayMode === 'effective';
+    els.tokenModeToggle.textContent = isEffective ? t('tokens.mode.effective') : t('tokens.mode.nominal');
+    els.tokenModeToggle.classList.toggle('active', isEffective);
+  }
   els.cost.textContent = formatCost(period.costUsd || 0);
   renderTokenRate();
   if (!state.refreshBusy && !state.refreshFeedbackTimer) setRefreshButtonState('idle');
@@ -7233,6 +7247,22 @@ function overlayAllTimeSessions(stats) {
   return stats;
 }
 
+async function ensurePricingForStats() {
+  const modelIds = effectiveTokensApi.modelIdsInPeriods(state.stats?.periods)
+    .filter((id) => !(id in state.pricingByModel));
+  if (modelIds.length === 0) return;
+  const entries = await Promise.all(modelIds.map(async (id) => {
+    try {
+      const res = await window.tokenMonitor.lookupModelPricing(id);
+      return [id, res?.ok && res.result?.pricing ? res.result.pricing : null];
+    } catch (_) {
+      return [id, null];
+    }
+  }));
+  for (const [id, pricing] of entries) state.pricingByModel[id] = pricing;
+  render();
+}
+
 async function refreshStats(options = {}) {
   const feedback = options.feedback === true;
   if (feedback) {
@@ -7255,6 +7285,7 @@ async function refreshStats(options = {}) {
       state.homeHistorySignature = '';
     }
     applyCodexActiveAccountFromStats();
+    ensurePricingForStats().catch(() => {});
     setStatus(statusTextFor(state.mode, state.streamConnected));
     const forceFixedPeriodHistory = options.forceHistory === true;
     if (fixedPeriodRangesApi.isDerived(state.period)) {
@@ -11441,6 +11472,10 @@ els.openTokscaleLinkButton?.addEventListener('click', () => window.tokenMonitor.
 els.openRepositoryButton?.addEventListener('click', () => window.tokenMonitor.openExternal?.(TOKEN_MONITOR_REPOSITORY_URL));
 els.openWebsiteButton?.addEventListener('click', () => window.tokenMonitor.openExternal?.(TOKEN_MONITOR_WEBSITE_URL));
 els.reportIssueButton?.addEventListener('click', () => window.tokenMonitor.openExternal?.(TOKEN_MONITOR_ISSUES_URL));
+els.tokenModeToggle?.addEventListener('click', () => {
+  state.tokenDisplayMode = state.tokenDisplayMode === 'effective' ? 'nominal' : 'effective';
+  render();
+});
 els.refreshButton.addEventListener('click', () => {
   if (state.breakdown === 'status') refreshStatusViewManually().catch(() => {});
   // Only this button asks for a history rescan and a self-sync: `{ force: true }` is
@@ -11672,6 +11707,7 @@ window.tokenMonitor.onStatsPush?.((payload) => {
     if (payload.data?.mode) state.mode = payload.data.mode;
     state.stats = overlayAllTimeSessions(payload.data.stats);
     applyCodexActiveAccountFromStats();
+    ensurePricingForStats().catch(() => {});
     // Progressive mid-tick pushes never carry a fresh history scan (see
     // AGENTS.md collector notes), so only the final push can retire the
     // "just turned trends on" loading state without a flash back to empty.

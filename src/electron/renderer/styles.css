@@ -2719,6 +2719,18 @@ html.is-windows .settings-panel select option {
   backdrop-filter: none;
 }
 .label-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--muted); font-size: 11px; }
+.token-mode-toggle {
+  padding: 2px 8px;
+  border: 1px solid rgba(var(--line-rgb), 0.13);
+  border-radius: 999px;
+  background: rgba(var(--overlay-rgb), 0.045);
+  color: var(--muted);
+  font-size: 9px;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+}
+.token-mode-toggle:hover { color: var(--text); }
+.token-mode-toggle.active { color: var(--green); border-color: rgba(var(--line-rgb), 0.2); }
 .total-number-row {
   display: flex;
   align-items: baseline;
@@ -5191,7 +5203,9 @@ html.is-windows .limit-live-badge {
 .session-detail.hidden { display: none; }
 .detail-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
 .detail-head.hidden { display: none; }
-.detail-back { background: transparent; border: 0; color: var(--muted, #8a8a90); font: inherit; cursor: pointer; padding: 0; }
+/* 本地定制:返回按钮从灰色透明文字改为带边框按钮(自 v0.7 fork 移植) */
+.detail-back { background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.16); border-radius: 8px; color: #e8e8ea; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; padding: 3px 10px; }
+.detail-back:hover { background: rgba(255,255,255,0.13); }
 .detail-sort { background: transparent; border: 1px solid rgba(255,255,255,0.12); border-radius: 8px; color: var(--muted, #8a8a90); font: inherit; font-size: 11px; cursor: pointer; padding: 2px 8px; margin-block: -4px; }
 .detail-note { color: var(--muted, #8a8a90); padding: 16px 4px; text-align: center; }
 .detail-exchange { border-bottom: 1px dashed rgba(255,255,255,0.08); padding: 6px 0; }

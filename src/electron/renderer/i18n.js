@@ -378,6 +378,8 @@
       'views.limits': 'Limits',
       'views.trends': 'Trends',
       'views.backHome': 'Back to Home',
+      'tokens.mode.nominal': 'Nominal',
+      'tokens.mode.effective': 'Effective',
       'views.switcher.next': 'Next: {view}',
       'views.switcher.choose': 'Choose view',
       'home.limits': 'Limits',
@@ -1695,6 +1697,8 @@
       'views.limits': '額度',
       'views.trends': '趨勢',
       'views.backHome': '返回主頁',
+      'tokens.mode.nominal': '名義',
+      'tokens.mode.effective': '實際',
       'views.switcher.next': '下一個：{view}',
       'views.switcher.choose': '選擇視圖',
       'home.limits': '額度',
@@ -3012,6 +3016,8 @@
       'views.limits': '额度',
       'views.trends': '趋势',
       'views.backHome': '返回主页',
+      'tokens.mode.nominal': '名义',
+      'tokens.mode.effective': '实际',
       'views.switcher.next': '下一个：{view}',
       'views.switcher.choose': '选择视图',
       'home.limits': '额度',
@@ -5282,6 +5288,8 @@
       'views.switcher.next': '다음: {view}',
       'views.tool': '도구',
       'views.trends': '추이',
+      'tokens.mode.nominal': '명목',
+      'tokens.mode.effective': '실질',
     },
     ja: {
       'dashboard.empty': 'まだ使用履歴がありません',
@@ -6599,6 +6607,8 @@
       'views.switcher.next': '次: {view}',
       'views.tool': 'ツール',
       'views.trends': 'トレンド',
+      'tokens.mode.nominal': '名目',
+      'tokens.mode.effective': '実質',
     }
   };
 
