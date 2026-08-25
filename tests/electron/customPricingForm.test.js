@@ -29,14 +29,15 @@ test('inUseModelIds returns [] for missing/partial stats', () => {
 });
 
 test('perMillionFromPricing converts per-token to per-million, rounded, omitting missing', () => {
-  const result = { pricing: { inputCostPerToken: 4.0000000000000003e-7, outputCostPerToken: 8.000000000000001e-7, cacheReadInputTokenCost: 3e-9 } };
-  assert.deepEqual(perMillionFromPricing(result), { inputPerM: 0.4, outputPerM: 0.8, cacheReadPerM: 0.003 });
+  const result = { pricing: { inputCostPerToken: 4.0000000000000003e-7, outputCostPerToken: 8.000000000000001e-7, cacheReadInputTokenCost: 3e-9, cacheCreationInputTokenCost: 5e-7 } };
+  assert.deepEqual(perMillionFromPricing(result), { inputPerM: 0.4, outputPerM: 0.8, cacheReadPerM: 0.003, cacheWritePerM: 0.5 });
 });
 
 test('perMillionFromPricing tolerates missing fields and bad input', () => {
-  assert.deepEqual(perMillionFromPricing({ pricing: { outputCostPerToken: 1e-6 } }), { inputPerM: undefined, outputPerM: 1, cacheReadPerM: undefined });
-  assert.deepEqual(perMillionFromPricing(null), { inputPerM: undefined, outputPerM: undefined, cacheReadPerM: undefined });
-  assert.deepEqual(perMillionFromPricing({}), { inputPerM: undefined, outputPerM: undefined, cacheReadPerM: undefined });
+  const missing = { inputPerM: undefined, outputPerM: 1, cacheReadPerM: undefined, cacheWritePerM: undefined };
+  assert.deepEqual(perMillionFromPricing({ pricing: { outputCostPerToken: 1e-6 } }), missing);
+  assert.deepEqual(perMillionFromPricing(null), { ...missing, outputPerM: undefined });
+  assert.deepEqual(perMillionFromPricing({}), { ...missing, outputPerM: undefined });
 });
 
 test('hasUsableBasePrice accepts explicit free input/output and rejects invalid values', () => {
@@ -46,6 +47,7 @@ test('hasUsableBasePrice accepts explicit free input/output and rejects invalid 
   assert.equal(hasUsableBasePrice({ inputPerM: -1, outputPerM: 0 }), false);
   assert.equal(hasUsableBasePrice({ inputPerM: Number.NaN, outputPerM: undefined }), false);
   assert.equal(hasUsableBasePrice({ inputPerM: 1, outputPerM: 0, cacheReadPerM: -1 }), false);
+  assert.equal(hasUsableBasePrice({ inputPerM: 1, outputPerM: 0, cacheWritePerM: -1 }), false);
   assert.equal(hasUsableBasePrice({ inputPerM: false, outputPerM: 0 }), false);
   assert.equal(hasUsableBasePrice({ inputPerM: '   ', outputPerM: 0 }), false);
   assert.equal(hasUsableBasePrice({ inputPerM: [], outputPerM: 0 }), false);

@@ -29,7 +29,8 @@
     return {
       inputPerM: toPerMillion(p.inputCostPerToken),
       outputPerM: toPerMillion(p.outputCostPerToken),
-      cacheReadPerM: toPerMillion(p.cacheReadInputTokenCost)
+      cacheReadPerM: toPerMillion(p.cacheReadInputTokenCost),
+      cacheWritePerM: toPerMillion(p.cacheCreationInputTokenCost)
     };
   }
 
@@ -48,7 +49,8 @@
   function hasUsableBasePrice(entry) {
     const validOrUnset = (value) => value === undefined
       || (typeof value === 'number' && Number.isFinite(value) && value >= 0);
-    if (!entry || !validOrUnset(entry.inputPerM) || !validOrUnset(entry.outputPerM) || !validOrUnset(entry.cacheReadPerM)) {
+    if (!entry || !validOrUnset(entry.inputPerM) || !validOrUnset(entry.outputPerM)
+      || !validOrUnset(entry.cacheReadPerM) || !validOrUnset(entry.cacheWritePerM)) {
       return false;
     }
     return entry.inputPerM !== undefined || entry.outputPerM !== undefined;

@@ -15125,6 +15125,7 @@ let openCustomPricingForm = null;
 function customPricingMeta(ov) {
   const parts = [];
   if (typeof ov.cacheReadPerM === 'number') parts.push(`${t('settings.customPricing.cacheRead')} $${ov.cacheReadPerM}`);
+  if (typeof ov.cacheWritePerM === 'number') parts.push(`${t('settings.customPricing.cacheWrite')} $${ov.cacheWritePerM}`);
   if (typeof ov.inputPerM === 'number') parts.push(`${t('settings.customPricing.input')} $${ov.inputPerM}`);
   if (typeof ov.outputPerM === 'number') parts.push(`${t('settings.customPricing.output')} $${ov.outputPerM}`);
   return parts.length ? `${parts.join(' · ')} / 1M` : '';
@@ -15190,6 +15191,7 @@ function setupCustomPricingUI() {
   const inputEl = document.getElementById('customPricingInput');
   const outputEl = document.getElementById('customPricingOutput');
   const cacheReadEl = document.getElementById('customPricingCacheRead');
+  const cacheWriteEl = document.getElementById('customPricingCacheWrite');
   const hintEl = document.getElementById('customPricingHint');
   const errorEl = document.getElementById('customPricingError');
   const saveButton = document.getElementById('customPricingSaveButton');
@@ -15201,9 +15203,9 @@ function setupCustomPricingUI() {
   const selectedModelId = () => (select.value === '__manual__' ? manualInput.value.trim() : select.value);
 
   const resetForm = () => {
-    inputEl.value = ''; outputEl.value = ''; cacheReadEl.value = '';
+    inputEl.value = ''; outputEl.value = ''; cacheReadEl.value = ''; cacheWriteEl.value = '';
     manualInput.value = ''; manualInput.classList.add('hidden');
-    for (const id of ['customPricingInputApprox', 'customPricingOutputApprox', 'customPricingCacheReadApprox']) {
+    for (const id of ['customPricingInputApprox', 'customPricingOutputApprox', 'customPricingCacheReadApprox', 'customPricingCacheWriteApprox']) {
       const span = document.getElementById(id);
       if (span) span.textContent = '';
     }
@@ -15249,7 +15251,8 @@ function setupCustomPricingUI() {
       inputEl.value = prefill.inputPerM ?? '';
       outputEl.value = prefill.outputPerM ?? '';
       cacheReadEl.value = prefill.cacheReadPerM ?? '';
-      for (const el of [inputEl, outputEl, cacheReadEl]) el.dispatchEvent(new Event('input'));
+      cacheWriteEl.value = prefill.cacheWritePerM ?? '';
+      for (const el of [inputEl, outputEl, cacheReadEl, cacheWriteEl]) el.dispatchEvent(new Event('input'));
     }
     form.classList.remove('hidden');
     addButton.classList.add('hidden');
@@ -15271,7 +15274,8 @@ function setupCustomPricingUI() {
         if (p.inputPerM !== undefined) inputEl.value = p.inputPerM;
         if (p.outputPerM !== undefined) outputEl.value = p.outputPerM;
         if (p.cacheReadPerM !== undefined) cacheReadEl.value = p.cacheReadPerM;
-        for (const el of [inputEl, outputEl, cacheReadEl]) el.dispatchEvent(new Event('input'));
+        if (p.cacheWritePerM !== undefined) cacheWriteEl.value = p.cacheWritePerM;
+        for (const el of [inputEl, outputEl, cacheReadEl, cacheWriteEl]) el.dispatchEvent(new Event('input'));
         showHint(t('settings.customPricing.currentPrice', { key: res.result.matchedKey || id, source: res.result.source || '' }));
       } else {
         showHint(t('settings.customPricing.noCurrentPrice'));
@@ -15281,7 +15285,7 @@ function setupCustomPricingUI() {
     }
   });
 
-  for (const el of [inputEl, outputEl, cacheReadEl]) {
+  for (const el of [inputEl, outputEl, cacheReadEl, cacheWriteEl]) {
     el.addEventListener('input', () => {
       const span = document.getElementById(el.id + 'Approx');
       if (!span) return;
@@ -15298,7 +15302,8 @@ function setupCustomPricingUI() {
       modelId,
       inputPerM: inputEl.value === '' ? undefined : Number(inputEl.value),
       outputPerM: outputEl.value === '' ? undefined : Number(outputEl.value),
-      cacheReadPerM: cacheReadEl.value === '' ? undefined : Number(cacheReadEl.value)
+      cacheReadPerM: cacheReadEl.value === '' ? undefined : Number(cacheReadEl.value),
+      cacheWritePerM: cacheWriteEl.value === '' ? undefined : Number(cacheWriteEl.value)
     };
     if (!customPricingFormApi.hasUsableBasePrice(entry)) { showError(t('settings.customPricing.errorNoPrice')); return; }
     const next = customPricingFormApi.upsertOverride(state.settings?.customModelPricing || [], entry);
