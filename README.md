@@ -1,6 +1,31 @@
 <p align="right">
    <strong>EN</strong> | <a href="./README.zh-CN.md">简</a> | <a href="./README.zh-TW.md">繁</a> | <a href="./README.ko.md">KO</a> | <a href="./README.ja.md">JA</a>
 </p>
+
+> ### About this fork
+>
+> This is a personal fork of **[Javis603/token-monitor](https://github.com/Javis603/token-monitor)**, running on Windows as a daily driver. The default branch is `try-range`; upstream `main` is tracked separately.
+>
+> Everything below this note is upstream's documentation and applies unchanged. What follows here is only what this fork does differently, and why each piece is *not* being sent upstream — the rule is that anything upstream can carry gets proposed upstream instead of kept local.
+>
+> **What diverges**
+>
+> | | What it does | Why it stays in the fork |
+> |---|---|---|
+> | **Effective-token toggle** | A switch next to TOKENS that converts cache reads/writes into equivalent input tokens at each model's real price ratio, instead of adding all four counters together. | It changes the *token count*, not the cost. Upstream's custom pricing changes the cost. The two don't overlap, so there is nothing upstream to fold it into. |
+> | **Arbitrary ranges + paging** | D / W / M / Y / ALL / C tabs, `‹ ›` paging through days, weeks, months and years, a custom start/end range, and a heatmap over the selected range. Backed by a `usage:range` IPC that queries tokscale directly with `--since/--until/--year`. | Upstream derives its fixed periods from History V1 daily aggregate rows: instant, but its own docs note that the Session and Project breakdowns are unavailable in those periods. Querying tokscale gives every breakdown at the cost of a full rescan (~6–20 s cold). That is a different performance trade-off, not a bug fix, so it is written up as [issue #507](https://github.com/Javis603/token-monitor/issues/507) and left to the maintainer to decide. |
+> | **Range latency work** | 60 s floor on live-range refresh, on-disk range cache keyed by client list *and* pricing fingerprint, per-day cells merged into ranges, whole past months collapsed into one aggregate with LRU eviction, and archived (already cleaned-up) sessions merged back into the range they belong to. | All of it fixes code that only exists because of the row above. `usage:range` and `refreshLiveRange` are not upstream symbols, so none of it can stand on its own there. |
+> | **`.detail-back` styling** | The session-detail back button gets a bordered button style instead of transparent grey text. | Three lines of CSS, pure preference. |
+>
+> **What went upstream instead** — [#503](https://github.com/Javis603/token-monitor/pull/503) MiniMax local session usage (turning MiniMax from a quota-only provider into a tracked client), [#506](https://github.com/Javis603/token-monitor/pull/506) flagging tools that have data on the machine but are not enabled, and [#507](https://github.com/Javis603/token-monitor/issues/507) above. Earlier local patches for the cache-hit panel, live refresh and Antigravity handling were deleted once upstream implemented them.
+>
+> **Known rough edges**
+>
+> - The window buttons get crowded out of the title row. Upstream's hover behaviour assumes three range tabs; six of them fill the row.
+> - The *first* query of a new range still costs 6–20 s. `--since/--until` filters tokscale's output rather than indexing it, so the scan is unavoidable; caching only helps the second visit.
+> - `npm test` on this branch: **3590 tests, 3579 pass, 2 fail, 9 skipped**. One is `clientDataDirPresence requires an actual VS Code Copilot chat source`, which fails because this machine has real Copilot data. The other is the Hub build registry closure check, which fails by design: this fork adds modules under `src/shared/`, and the registry is deliberately *not* regenerated, because a fork should not stamp itself with a registered Hub build identity.
+>
+> Upstream's issue tracker is for upstream. Anything specific to this fork belongs here.
 <div align="center">
     <img src=".github/assets/app.png" alt="Token Monitor logo" width="120">
     <h1>Token Monitor</h1>
