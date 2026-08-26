@@ -37,7 +37,7 @@ const { claudeSessionRoots } = require('./claudePaths');
 const { findSessionFiles, codexSessionFile } = require('./sessionFiles');
 const opencodeSession = require('./opencodeSession');
 const { buildPromaHistoryGraph, buildPromaPeriods, collectPromaRows } = require('./promaUsage');
-const { buildMinimaxHistoryGraph, buildMinimaxPeriods, collectMinimaxRows } = require('./minimaxUsage');
+const { buildMinimaxHistoryGraph, buildMinimaxPeriods, buildTokscaleJson: buildMinimaxTokscaleJson, collectMinimaxRows } = require('./minimaxUsage');
 const {
   buildQoderCnHistoryGraph,
   buildQoderCnPeriods,
@@ -1244,11 +1244,34 @@ async function collectRangeUsageOnce(options = {}) {
     flags: buildRangeFlags(options),
     commandTimeoutMs: options.commandTimeoutMs
   });
-  const period = extractUsageFromTokscale(json);
+  let period = extractUsageFromTokscale(json);
+  // The local-adapter clients are parsed here, not by tokscale, so a range that
+  // does not merge them reports a window in which those tools simply did not
+  // exist -- the same tokens that the today and month tiles do show, because
+  // those come from collectUsageOnce which does merge them. Only closed ranges
+  // are covered: the presets resolve to today/month/year windows that are
+  // served from the collector's own snapshot.
+  period = mergePeriods(period, minimaxRangePeriod(normalizedClients, options));
   if (options.projectsEnabled !== false) {
     applySessionTimestamps({ range: period }, options.homeDir || os.homedir(), { retryMisses: true });
   }
   return period;
+}
+
+function minimaxRangePeriod(normalizedClients, options) {
+  if (!normalizedClients.split(',').includes('minimax')) return null;
+  if (options.preset || options.year) return null;
+  if (!options.since && !options.until) return null;
+  try {
+    const json = buildMinimaxTokscaleJson(
+      { since: options.since, until: options.until },
+      { pricingByModel: options.minimaxPricing || null }
+    );
+    return extractUsageFromTokscale(json);
+  } catch (error) {
+    if (typeof options.logger === 'function') options.logger(`minimax range parse failed: ${error.message}`);
+    return null;
+  }
 }
 
 async function collectGraphData(options = {}) {

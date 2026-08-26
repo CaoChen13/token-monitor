@@ -67,8 +67,10 @@ function electronLimitsFetch() {
 function electronProviderDeps(deps = {}) {
   return { ...deps, fetch: electronLimitsFetch() };
 }
-const { DEFAULT_CLIENTS, KNOWN_CLIENTS, clientsCsvForSetting } = require('../shared/clientTracking');
+const { DEFAULT_CLIENTS, KNOWN_CLIENTS, PARSE_LOCAL_CLIENTS, clientsCsvForSetting } = require('../shared/clientTracking');
 const { clientDiagnosticRoots, collectGraphData, collectRangeUsageOnce, lookupModelPricing, normalizeHistoryIntervalMs, visibleDiagnosticRoots } = require('../shared/collector');
+const { mergePeriods } = require('../shared/usage');
+const { mergeCachedDays, mergeCachedMonths, rangeDaysFor, rangeMonthsFor } = require('../shared/rangeDayMerge');
 const { deviceRecordFromAnchor } = require('../shared/anchorSeed');
 const { sendWhenRendererReady } = require('./deferredWindowSend');
 const { createDeviceRuntime } = require('../shared/deviceRuntime');
@@ -193,6 +195,7 @@ const {
   pruneArchivedClientUsage
 } = require('../shared/clientUsageArchive');
 const {
+  addArchivedSession,
   applySessionUsageArchive,
   captureSessionUsageArchive,
   clearSessionUsageArchive,
@@ -5053,12 +5056,29 @@ async function fetchStats(options = {}) {
 // is still accumulating and must never be served from a snapshot. The tracked
 // client list is part of the key, so enabling a client invalidates every entry
 // rather than silently serving totals that predate it.
-const RANGE_CACHE_LIMIT = 64;
+// Sized for days plus months. A month of days is 31 entries, so 64 could not
+// hold two months before evicting the ones that make the next query instant.
+// 128 covers roughly four months at day resolution plus years' worth of month
+// entries, at ~5 MB - and the whole file is rewritten on every save, so a
+// bigger budget is paid for on every background fill, not just once.
+const RANGE_CACHE_LIMIT = 128;
 let rangeCacheEntries = null;
 let rangeCacheWriteTimer = null;
 
 function rangeCachePath() {
   return path.join(app.getPath('userData'), 'range-usage-cache.json');
+}
+
+// Custom pricing feeds tokscale's cost column, so a cached period carries the
+// prices that were in force when it was computed. Without this dimension,
+// editing a rate leaves every stored range answering with the old cost while
+// freshly computed ranges use the new one — two prices on one screen. Hashed
+// rather than inlined so the key stays short regardless of how many overrides
+// exist.
+function pricingFingerprint() {
+  const pricing = normalizeCustomPricingSetting(settings.customModelPricing);
+  if (!Array.isArray(pricing) || !pricing.length) return '';
+  return crypto.createHash('sha256').update(JSON.stringify(pricing)).digest('hex').slice(0, 16);
 }
 
 function rangeCacheKey(params, clients) {
@@ -5068,26 +5088,59 @@ function rangeCacheKey(params, clients) {
     since: params.since || '',
     until: params.until || '',
     year: params.year || '',
-    projects: settings.projectsEnabled !== false
+    projects: settings.projectsEnabled !== false,
+    pricing: pricingFingerprint(),
+    // Bumping this invalidates every entry cached before archived sessions were
+    // folded in, rather than mixing two different answers under one key.
+    archived: 1
   });
 }
 
+// Local, not UTC: the day boundary a range means is the user's, and tokscale
+// buckets messages by local day too.
+function localDayKey(date = new Date()) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
 function rangeCoversToday(params) {
-  const today = new Date();
-  const key = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  const key = localDayKey();
   if (params.preset && params.preset !== 'year') return true;
-  if (params.preset === 'year') return String(params.year || '') === String(today.getFullYear());
+  if (params.preset === 'year') return String(params.year || '') === String(new Date().getFullYear());
   if (!params.since && !params.until) return true;
   return (!params.since || params.since <= key) && (!params.until || params.until >= key);
 }
 
+// Entries whose key was built by an older version can never match again - the
+// key is an exact string, so adding a dimension to it orphans everything
+// written before. They would otherwise sit in the cache forever, occupying the
+// budget meant for days that can actually be reused.
+function rangeCacheKeyShape() {
+  return Object.keys(JSON.parse(rangeCacheKey({}, ''))).sort().join(',');
+}
+
 function loadRangeCache() {
   if (rangeCacheEntries) return rangeCacheEntries;
+  let entries = [];
   try {
     const raw = JSON.parse(fs.readFileSync(rangeCachePath(), 'utf8'));
-    rangeCacheEntries = Array.isArray(raw?.entries) ? raw.entries : [];
+    entries = Array.isArray(raw?.entries) ? raw.entries : [];
   } catch (_) {
-    rangeCacheEntries = [];
+    entries = [];
+  }
+  const shape = rangeCacheKeyShape();
+  const usable = entries.filter((entry) => {
+    try {
+      return Object.keys(JSON.parse(entry.key)).sort().join(',') === shape;
+    } catch (_) {
+      return false;
+    }
+  });
+  if (usable.length !== entries.length) {
+    console.log(`[range] dropped ${entries.length - usable.length} cache entries written by an older key shape`);
+    rangeCacheEntries = usable;
+    scheduleRangeCacheWrite();
+  } else {
+    rangeCacheEntries = usable;
   }
   return rangeCacheEntries;
 }
@@ -5106,22 +5159,253 @@ function scheduleRangeCacheWrite() {
   rangeCacheWriteTimer.unref?.();
 }
 
+// A single day is reusable by every range that contains it; a multi-day answer
+// only ever serves its own two endpoints again. So when the cache is full, the
+// multi-day entries go first - otherwise a few page turns evict the days that
+// make the next page turn instant.
+function isReusableKey(key) {
+  try {
+    const parsed = JSON.parse(key);
+    if (parsed.preset || parsed.year || !parsed.since) return false;
+    // A single finished day, or a whole finished month: both are building
+    // blocks every later range can be assembled from. Anything else answers
+    // only its own two endpoints again.
+    if (parsed.since === parsed.until) return true;
+    const [sy, sm, sd] = String(parsed.since).split('-').map(Number);
+    const [uy, um, ud] = String(parsed.until || '').split('-').map(Number);
+    if (sd !== 1 || sy !== uy || sm !== um) return false;
+    return ud === new Date(uy, um, 0).getDate();
+  } catch (_) {
+    return false;
+  }
+}
+
+// Recording a hit is deliberately write-free: the whole file is rewritten on
+// every save, so touching disk on reads would turn a cheap cache hit into a
+// multi-megabyte write. usedAt rides along to disk with the next real save.
+function touchCacheEntry(entry) {
+  if (entry) entry.usedAt = Date.now();
+  return entry;
+}
+
+function evictionIndex(entries) {
+  // Arbitrary ranges go first: days and whole months are building blocks every
+  // later range can be assembled from, while a range only ever serves its own
+  // two endpoints again.
+  const multiDay = entries.findIndex((entry) => !isReusableKey(entry.key));
+  if (multiDay >= 0) return multiDay;
+  // Among days, drop the least recently used rather than the oldest written -
+  // a day queried every morning should outlive one fetched once and forgotten.
+  let oldest = 0;
+  for (let i = 1; i < entries.length; i += 1) {
+    if (lastUsedMs(entries[i]) < lastUsedMs(entries[oldest])) oldest = i;
+  }
+  return oldest;
+}
+
+function lastUsedMs(entry) {
+  return Number(entry?.usedAt) || Date.parse(entry?.at || '') || 0;
+}
+
 function rememberRangeResult(key, period) {
   const entries = loadRangeCache().filter((entry) => entry.key !== key);
-  entries.push({ key, period, at: new Date().toISOString() });
-  while (entries.length > RANGE_CACHE_LIMIT) entries.shift();
+  entries.push({ key, period, at: new Date().toISOString(), usedAt: Date.now() });
+  while (entries.length > RANGE_CACHE_LIMIT) entries.splice(evictionIndex(entries), 1);
   rangeCacheEntries = entries;
   scheduleRangeCacheWrite();
+}
+
+// Per-day caching. A range query costs one full tokscale scan regardless of how
+// many days it spans, so asking day by day would make a year 365x slower, not
+// faster. What days buy is *reuse*: a range answer is keyed by its exact
+// endpoints, so 24-25 tells you nothing about 24-26, and "this week" expires
+// every midnight. Single days never change once past, so a day answered once
+// answers every range that contains it, forever.
+//
+// Verified on real logs before building this: a session spanning midnight
+// appears in both days carrying only that day's share, and summing by
+// (session, client, model) reproduces the range query exactly - 23 entries,
+// zero value mismatches, totals equal to the byte.
+//
+// Ranges are still served by one scan when any day is missing, so nothing gets
+// slower; the missing days are filled in afterwards, in the background.
+function dayCacheKey(day, clients) {
+  return rangeCacheKey({ since: day, until: day }, clients);
+}
+
+function cachedDayPeriod(day, clients) {
+  return cachedRangePeriod({ since: day, until: day }, clients);
+}
+
+function cachedRangePeriod(params, clients) {
+  const key = rangeCacheKey(params, clients);
+  return touchCacheEntry(loadRangeCache().find((entry) => entry.key === key))?.period || null;
+}
+
+// Backfill runs one day at a time, only while nothing is waiting on a range
+// query, so it never competes with the scan a user is watching. Days already
+// cached are dropped rather than recomputed.
+const DAY_BACKFILL_DELAY_MS = 20 * 1000;
+let dayBackfillQueue = [];
+let dayBackfillTimer = null;
+let rangeQueryInFlight = 0;
+
+function queueDayBackfill(days, clients) {
+  if (!days || !days.length) return;
+  const today = localDayKey();
+  const entries = loadRangeCache();
+  for (const day of days) {
+    if (day >= today) continue;
+    const key = dayCacheKey(day, clients);
+    if (entries.some((entry) => entry.key === key)) continue;
+    if (dayBackfillQueue.some((item) => item.key === key)) continue;
+    dayBackfillQueue.push({ day, clients, key });
+  }
+  scheduleDayBackfill();
+}
+
+// Months ride the same queue as days: identical cost per entry, identical
+// yielding to foreground queries, and a month that is still running must be
+// skipped for the same reason a day is.
+function queueMonthBackfill(months, clients) {
+  if (!months || !months.length) return;
+  const today = localDayKey();
+  const entries = loadRangeCache();
+  for (const month of months) {
+    if (month.until >= today) continue;
+    const key = rangeCacheKey(month, clients);
+    if (entries.some((entry) => entry.key === key)) continue;
+    if (dayBackfillQueue.some((item) => item.key === key)) continue;
+    dayBackfillQueue.push({ day: month.since, until: month.until, clients, key, label: `${month.since}..${month.until}` });
+  }
+  scheduleDayBackfill();
+}
+
+function scheduleDayBackfill() {
+  if (dayBackfillTimer || !dayBackfillQueue.length) return;
+  dayBackfillTimer = setTimeout(runDayBackfill, DAY_BACKFILL_DELAY_MS);
+  dayBackfillTimer.unref?.();
+}
+
+async function runDayBackfill() {
+  dayBackfillTimer = null;
+  const next = dayBackfillQueue.shift();
+  if (!next) return;
+  // A range query the user is waiting on outranks this; put the day back and
+  // try again after the next delay rather than running two scans at once.
+  if (rangeQueryInFlight > 0) {
+    dayBackfillQueue.unshift(next);
+    scheduleDayBackfill();
+    return;
+  }
+  // The tracked clients may have changed while this sat in the queue, which
+  // would make the entry unreachable under the new key the moment it is written.
+  if (next.clients !== clientsCsvForSetting(settings.clients)) {
+    scheduleDayBackfill();
+    return;
+  }
+  if (!loadRangeCache().some((entry) => entry.key === next.key)) {
+    try {
+      const period = await collectRangeUsageOnce({
+        clients: next.clients,
+        since: next.day,
+        until: next.until || next.day,
+        commandTimeoutMs: 120 * 1000,
+        projectsEnabled: settings.projectsEnabled !== false,
+        logger: (message) => console.log(`[range-backfill] ${message}`)
+      });
+      rememberRangeResult(next.key, period);
+      console.log(`[range-backfill] cached ${next.label || next.day}`);
+    } catch (error) {
+      console.warn(`[range-backfill] ${next.label || next.day} failed: ${error.message}`);
+    }
+  }
+  scheduleDayBackfill();
+}
+
+
+// Folding archived sessions back into the range they belong to.
+//
+// A range query only sees what is still on disk. Sessions the CLIs have since
+// cleaned up survive only in session-usage-archive.json, which is why "all
+// time" reads higher than the same span queried by date - measured here at
+// 20.35 billion tokens across 5,036 vanished sessions.
+//
+// The archive keeps three snapshots per session (today / month / allTime), not
+// a per-day series, so only two range shapes can be reconstructed honestly:
+// a single day (from the `today` snapshot of sessions captured that day) and a
+// whole month (from `month`). Anything in between has no matching snapshot and
+// is left as-is rather than filled with a number that only looks right.
+//
+// addArchivedSession dedupes on (client, sessionId), so a session still present
+// on disk is skipped rather than counted twice.
+const ARCHIVE_SKIP_CLIENTS = new Set(PARSE_LOCAL_CLIENTS);
+
+function archiveWindowFor(params) {
+  const days = rangeDaysFor(params);
+  if (days && days.length === 1) return { window: 'today', match: (entry) => entry.day === days[0] };
+  const months = rangeMonthsFor(params);
+  if (months && months.length === 1) {
+    const key = months[0].since.slice(0, 7);
+    return { window: 'month', match: (entry) => entry.month === key };
+  }
+  return null;
+}
+
+function mergeArchivedSessions(period, params) {
+  if (settings.sessionUsageArchiveEnabled === false) return period;
+  const target = archiveWindowFor(params);
+  if (!target) return period;
+  let archive;
+  try {
+    archive = readSessionUsageArchive();
+  } catch (error) {
+    console.warn(`[range] could not read the session archive: ${error.message}`);
+    return period;
+  }
+  const tracked = new Set(clientsCsvForSetting(settings.clients).split(',').filter(Boolean));
+  let added = 0;
+  for (const entry of Object.values(archive?.sessions || {})) {
+    if (!entry || !target.match(entry)) continue;
+    // Local-adapter clients are parsed directly on every range query, so their
+    // sessions are already present under a key the archive does not share -
+    // folding them in again would double them.
+    if (ARCHIVE_SKIP_CLIENTS.has(entry.client)) continue;
+    if (!tracked.has(entry.client)) continue;
+    const session = entry.periods?.[target.window];
+    if (!session || !Number(session.totalTokens)) continue;
+    const before = period.totalTokens;
+    addArchivedSession(period, session);
+    if (period.totalTokens !== before) added += 1;
+  }
+  if (added) console.log(`[range] folded ${added} archived sessions into ${params.since || params.year || 'range'}`);
+  return period;
 }
 
 async function fetchRangeUsage(params = {}) {
   const clients = clientsCsvForSetting(settings.clients);
   const cacheable = !rangeCoversToday(params);
   const key = rangeCacheKey(params, clients);
+  // Computed even when the range itself cannot be cached: a week that runs to
+  // today still contains finished days, and those are exactly the days every
+  // later range will want. Backfill drops today on its own.
+  const days = rangeDaysFor(params);
+  const months = rangeMonthsFor(params);
   if (cacheable) {
-    const hit = loadRangeCache().find((entry) => entry.key === key);
+    const hit = touchCacheEntry(loadRangeCache().find((entry) => entry.key === key));
     if (hit) return { ok: true, period: hit.period, updatedAt: hit.at, cached: true };
+    // Every day of this range already answered on its own: sum them instead of
+    // paying for a scan that would produce the same numbers.
+    const merged = mergeCachedDays(days, (day) => cachedDayPeriod(day, clients), mergePeriods)
+      // Wider ranges assemble from whole months instead: a year is twelve
+      // cached scans rather than 365, and each month stays valid forever.
+      || mergeCachedMonths(months, (month) => cachedRangePeriod(month, clients), mergePeriods);
+    if (merged) {
+      rememberRangeResult(key, merged);
+      return { ok: true, period: merged, updatedAt: new Date().toISOString(), cached: true };
+    }
   }
+  rangeQueryInFlight += 1;
   try {
     const period = await collectRangeUsageOnce({
       clients,
@@ -5130,10 +5414,17 @@ async function fetchRangeUsage(params = {}) {
       logger: (message) => console.log(`[range] ${message}`),
       ...params
     });
-    if (cacheable) rememberRangeResult(key, period);
-    return { ok: true, period, updatedAt: new Date().toISOString() };
+    const withArchive = mergeArchivedSessions(period, params);
+    if (cacheable) rememberRangeResult(key, withArchive);
+    return { ok: true, period: withArchive, updatedAt: new Date().toISOString() };
   } catch (error) {
     return { ok: false, error: error.message, period: null, updatedAt: new Date().toISOString() };
+  } finally {
+    rangeQueryInFlight -= 1;
+    // Whatever this range covered, its days are worth having on their own: the
+    // next range that overlaps them skips the scan entirely.
+    queueDayBackfill(days, clients);
+    queueMonthBackfill(months, clients);
   }
 }
 

@@ -157,12 +157,44 @@ function collectMinimaxRows(options = {}) {
   return rows;
 }
 
+// A YYYY-MM-DD label denotes a local day, but Date.parse reads a date-only
+// string as UTC midnight -- east of Greenwich that silently drops the first
+// hours of the day. Range bounds resolve in local time so they line up with the
+// day buckets and with tokscale's own filtering.
+function localDayStartMs(value) {
+  const raw = String(value || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return 0;
+  const [year, month, day] = raw.split('-').map(Number);
+  const start = new Date(year, month - 1, day, 0, 0, 0, 0).getTime();
+  return Number.isFinite(start) ? start : 0;
+}
+
 function windowStartMs(windows) {
-  return Math.max(0, timestampMs(windows.todayStart), timestampMs(windows.monthStart), timestampMs(windows.allTimeSince));
+  return Math.max(
+    0,
+    timestampMs(windows.todayStart),
+    timestampMs(windows.monthStart),
+    timestampMs(windows.allTimeSince),
+    localDayStartMs(windows.since)
+  );
+}
+
+// An upper bound, for callers asking about a closed date range rather than a
+// window that runs to now. `until` is the last day to include, so the cutoff is
+// the start of the following day in local time -- the same boundary the day
+// buckets use, so a range and the days inside it agree.
+function windowEndMs(windows) {
+  const until = String(windows.until || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(until)) return 0;
+  const [year, month, day] = until.split('-').map(Number);
+  // `until` is inclusive, so the cutoff is the start of the next local day.
+  const endOfDay = new Date(year, month - 1, day + 1, 0, 0, 0, 0).getTime();
+  return Number.isFinite(endOfDay) ? endOfDay : 0;
 }
 
 function buildTokscaleJson(windows = {}, options = {}) {
   const sinceMs = windowStartMs(windows);
+  const untilMs = windowEndMs(windows);
   const entries = [];
   let allInput = 0, allOutput = 0, allCacheRead = 0, allCacheWrite = 0, allMessages = 0, allCost = 0;
 
@@ -170,9 +202,10 @@ function buildTokscaleJson(windows = {}, options = {}) {
   // midnight still has messages that belong to today.
   const allRows = (Array.isArray(options.rows) ? options.rows : collectMinimaxRows(options))
     .filter((row) => {
-      if (!sinceMs) return true;
+      if (!sinceMs && !untilMs) return true;
       if (!row.createdAt) return options.includeUndated === true;
-      return row.createdAt >= sinceMs;
+      if (sinceMs && row.createdAt < sinceMs) return false;
+      return !untilMs || row.createdAt < untilMs;
     });
 
   const bySessionModel = new Map();

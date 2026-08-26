@@ -316,6 +316,7 @@ function clearSessionUsageArchive(options = {}) {
 }
 
 module.exports = {
+  addArchivedSession,
   applySessionUsageArchive,
   captureSessionUsageArchive,
   clearSessionUsageArchive,
